@@ -132,6 +132,9 @@ python train.py --device mps --batch-size 8
 |------|------|------|-----------------|
 | `seed20`（默认） | ~20M | L=4, H=4, d=128, block=64 | `ckpt_hf.pt` |
 | `mid100` | ~100–120M | L=8, H=8, d=512, block=512（MLP 4d→d_ff=2048） | `ckpt_hf_mid100.pt` |
+| `mid120` | ~124M | L=12, H=12, d=768, block=512，50k Unigram | `ckpt_mid120_spm50k.pt` |
+| `mid200` | ~200M | L=12, H=12, d=768, block=512，Qwen 词表 | `ckpt_hf_mid200_v2.pt` |
+| `mid300` | ~303M | L=20, H=16, d=1024, block=512，50k Unigram v2，tied embedding，默认 `grad_accum=16`（8192 tok/step），lr 7e-5 余弦到 1e-5，warmup 4000 | `ckpt_mid300_spm50k.pt` |
 
 ```bash
 # 方案 A：mid100 + 种子语料，MPS 小 batch 限性能
@@ -141,9 +144,14 @@ python train.py --tier mid100 \
 
 # 生成
 python generate.py --tier mid100 --prompt "今天" --device mps
+
+# mid300（50k Unigram v2 语料；换验证集或从头训时可加 --reset-best）
+python train.py --spm --tier mid300 --device mps \
+  --step-sleep 7 --save-gate --reset-best
+python generate.py --spm --tier mid300 --prompt "今天" --device mps
 ```
 
-形状与旧 seed20 不同，**从头训**，不会覆盖 `ckpt_hf.pt`。
+形状与旧 seed20 不同，**从头训**，不会覆盖 `ckpt_hf.pt`。`mid300` 默认权重是 `checkpoints/ckpt_mid300_spm50k.pt`，也不会覆盖 mid120 / mid200。
 
 ## 语料怎么放（多文件）
 

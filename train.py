@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""训练入口：默认 HF 词表 + memmap；python train.py [--resume] [--bpe] [--char]
+"""训练入口：默认 HF 词表 + memmap；python train.py [--resume] [--bpe] [--char] [--spm]
 
 退出码：
   0  正常跑完本轮 max_iters（或已达到 --until-iter）
   1  用法 / 文件 / 依赖等错误；续训后梯度范数异常也走这里（不要自动续训）
-  2  MPS/数值熔断（loss 为 NaN/Inf 或接近 0）——可以自动续训
+  2  MPS/数值熔断（loss 为 NaN/Inf 或接近 0）——监控应暂停，不要自动续训
   3  高损失熔断（loss 持续高于阈值，默认 >20）——不要自动续训
-熔断时都不会覆盖主 checkpoint。
+  4  监控拒绝保存或等待核准超时——已暂停，主/best 未被覆盖
+熔断或暂停时都不会覆盖主 checkpoint。
 """
 
 from __future__ import annotations
@@ -26,10 +27,13 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_FUSE_NUMERIC = 2
 EXIT_FUSE_HIGH = 3
+EXIT_PAUSED = 4
 
-from config import MODEL_TIERS, TrainConfig, apply_model_tier, get_lr, pick_device
+from config import MODEL_TIERS, TrainConfig, apply_model_tier, apply_tier_data_paths, get_lr, pick_device, resolve_schedule_end
 from dataset import build_datasets, load_memmap_datasets, load_text_corpus
-from tokenizer import BPETokenizer, CharTokenizer, HFTokenizer
+from tokenizer import BPETokenizer, CharTokenizer, HFTokenizer, SPMTokenizer
+
+ROOT = Path(__file__).resolve().parent
 
 
 def apply_cpu_thread_limit(n: int) -> None:
@@ -49,13 +53,108 @@ def _loss_is_bad(loss_val: float, eps: float) -> bool:
     return abs(loss_val) < eps
 
 
-def _rotate_checkpoint(main_path: Path, keep: int, it: int) -> None:
-    """Copy main ckpt to <stem>_rot_{iter}.pt; keep only the newest `keep` rot files."""
+def _resolve_path(path: str | Path) -> Path:
+    path = Path(path)
+    return path if path.is_absolute() else ROOT / path
+
+
+def _store_rel(path: str | Path) -> str:
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return path.as_posix() if not path.is_absolute() else path.name
+
+
+def _pending_paths(main_path: Path) -> tuple[Path, Path, Path]:
+    main_path = Path(main_path)
+    return (
+        main_path.with_name(main_path.stem + ".pending.pt"),
+        main_path.with_name(main_path.stem + ".save_request.json"),
+        main_path.with_name(main_path.stem + ".save_decision.json"),
+    )
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _unlink_if_exists(path: Path) -> None:
+    path = Path(path)
+    try:
+        if path.is_file() or path.is_symlink():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def _atomic_torch_save(obj, path: Path) -> None:
+    """先写临时文件再替换，避免监控读到写到一半的 pending。"""
+    import torch
+
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        torch.save(obj, tmp)
+        tmp.replace(path)
+    except Exception:
+        _unlink_if_exists(tmp)
+        raise
+
+
+def _wait_save_decision(decision_path: Path, it: int, timeout: float) -> dict:
+    """等待监控写入与本次 iter 对应的核准结果；超时则视为暂停。"""
+    t0 = time.time()
+    last_log = -30.0
+    while True:
+        if decision_path.is_file():
+            try:
+                data = json.loads(decision_path.read_text(encoding="utf-8"))
+                if int(data.get("iter", -1)) == int(it) and data.get("decision") in (
+                    "approve",
+                    "reject",
+                ):
+                    return data
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+        elapsed = time.time() - t0
+        if elapsed >= timeout:
+            return {
+                "decision": "timeout",
+                "iter": it,
+                "reason": f"等待监控核准超时 {timeout:g}s",
+            }
+        if elapsed - last_log >= 30:
+            print(
+                f"等待监控核准保存 iter {it} … 已等 {elapsed:.0f}s",
+                flush=True,
+            )
+            last_log = elapsed
+        time.sleep(0.5)
+
+
+def _rotate_checkpoint(
+    main_path: Path,
+    keep: int,
+    it: int,
+    payload: dict | None = None,
+) -> None:
+    """把主 ckpt 的权重备份为 <stem>_rot_{iter}.pt（不含优化器）；只保留最近 keep 份。"""
     if keep <= 0:
         return
+    import torch
+
     main_path = Path(main_path)
     rot_path = main_path.with_name(f"{main_path.stem}_rot_{it}.pt")
-    shutil.copy2(main_path, rot_path)
+    if payload is not None:
+        rot_payload = {k: v for k, v in payload.items() if k != "optimizer"}
+        rot_payload["weight_only"] = True
+        torch.save(rot_payload, rot_path)
+    else:
+        shutil.copy2(main_path, rot_path)
     print(f"旋转备份 → {rot_path}", flush=True)
     # Never touch *_backup_* milestone files; only <stem>_rot_*.pt
     rots = sorted(
@@ -148,6 +247,23 @@ def _clip_grad_norm(params, max_norm: float) -> float:
         return float(torch.nn.utils.clip_grad_norm_(params, max_norm))
 
 
+def initial_best_val(ckpt: dict | None, *, reset_best: bool = False) -> float:
+    """从 checkpoint 恢复 best_val；--reset-best 时丢弃继承值，从 +inf 重新记。"""
+    if reset_best or not ckpt:
+        return float("inf")
+    if ckpt.get("best_val") is not None:
+        try:
+            return float(ckpt["best_val"])
+        except (TypeError, ValueError):
+            return float("inf")
+    if isinstance(ckpt.get("metrics"), dict):
+        try:
+            return float(ckpt["metrics"].get("val", "inf"))
+        except (TypeError, ValueError):
+            return float("inf")
+    return float("inf")
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="训练微型 GPT（默认 Hugging Face 词表）")
     p.add_argument(
@@ -177,6 +293,15 @@ def parse_args() -> argparse.Namespace:
         metavar="N",
         help="目标全局 iter（续训时本轮步数=N-已完成iter；用于「训到 5 万步」这类目标。"
         "不传则仍按 --max-iters 表示「再跑多少步」）",
+    )
+    p.add_argument(
+        "--schedule-end",
+        type=int,
+        default=None,
+        metavar="N",
+        help="余弦学习率日程的终点全局 iter，应不小于本轮结束步。"
+        "不传则优先用 checkpoint 里不短于本轮终点的 schedule_end，否则等于本轮结束全局 iter。"
+        "用于「本轮先跑到 10 万，但日程按一个 epoch 拉长」。",
     )
     p.add_argument(
         "--resume",
@@ -209,6 +334,16 @@ def parse_args() -> argparse.Namespace:
         help="自训 BPE 对照：tokenizer_bpe.json → ckpt_bpe.pt",
     )
     p.add_argument(
+        "--spm",
+        action="store_true",
+        help="使用本地 50k SentencePiece 词表（默认 mid120 语料 bin）",
+    )
+    p.add_argument(
+        "--spm-model",
+        default=None,
+        help="SentencePiece .model 路径（默认 data/spm_vocabs_v1/spm_v1_50k_unigram.model）",
+    )
+    p.add_argument(
         "--char",
         action="store_true",
         help="字符级对照：读整份文本 + tokenizer.json → ckpt_char.pt",
@@ -226,7 +361,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--tokenizer",
         default=None,
-        help="本地词表路径（仅 --bpe / --char）",
+        help="本地词表路径（--bpe / --char / --spm）",
     )
     p.add_argument(
         "--batch-size",
@@ -241,11 +376,18 @@ def parse_args() -> argparse.Namespace:
         help="覆盖 config.block_size",
     )
     p.add_argument(
+        "--eval-iters",
+        type=int,
+        default=None,
+        metavar="N",
+        help="每次评估抽多少个 batch（覆盖 config.eval_iters；默认 50）",
+    )
+    p.add_argument(
         "--tier",
         default=None,
         choices=sorted(MODEL_TIERS.keys()),
-        help="模型档位：seed20(~20M) / mid100(~100–120M) / mid200(~200M)；"
-        "写入对应 ckpt_hf_*.pt，不覆盖其他档位权重",
+        help="模型档位：seed20 / mid100 / mid200 / mid120（50k Unigram ~124M）/ "
+        "mid300（50k Unigram v2 ~303M）；写入对应 ckpt 名，不覆盖其他档位权重",
     )
     p.add_argument(
         "--step-sleep",
@@ -257,16 +399,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--grad-accum",
         type=int,
-        default=1,
+        default=None,
         metavar="N",
-        help="梯度累积步数（micro-batch×N=有效 batch；默认 1=不累积）",
+        help="梯度累积步数（micro-batch×N=有效 batch；不传则用档位默认，"
+        "mid300 为 16，其余为 1）",
     )
     p.add_argument(
         "--lr",
         type=float,
         default=None,
         metavar="LR",
-        help="峰值学习率（覆盖 config / 档位默认；mid100 默认 3e-4，mid200 默认 1e-4）",
+        help="峰值学习率（覆盖 config / 档位默认；mid100 默认 3e-4，mid200/mid120 默认 1e-4，mid300 默认 7e-5）",
     )
     p.add_argument(
         "--warmup",
@@ -280,7 +423,7 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=None,
         metavar="LR",
-        help="余弦衰减下限（默认跟档位走；不传则 mid100 不衰减，mid200 为 1e-5）",
+        help="余弦衰减下限（默认跟档位走；不传则 mid100 不衰减，mid200/mid120/mid300 为 1e-5）",
     )
     p.add_argument(
         "--loss-fuse-eps",
@@ -323,6 +466,25 @@ def parse_args() -> argparse.Namespace:
         help="探路模式：照常训练但绝不写入主 ckpt / best / 旋转备份 / last_summary",
     )
     p.add_argument(
+        "--save-gate",
+        action="store_true",
+        help="主 ckpt / best 必须等监控核准后再写入；不通过则暂停且不覆盖",
+    )
+    p.add_argument(
+        "--save-gate-timeout",
+        type=float,
+        default=600.0,
+        metavar="SEC",
+        help="等待监控核准的超时秒数（默认 600；超时视为暂停）",
+    )
+    p.add_argument(
+        "--reset-best",
+        action="store_true",
+        help="忽略 checkpoint 里继承的 best_val，本轮重新记录 best-val。"
+        "换验证集或从头训时用，避免被旧验证集的 best 卡住；默认关闭。"
+        "不删除已有 *_best.pt，只是下次更好的 val 才会覆盖它。与 --save-gate 兼容。",
+    )
+    p.add_argument(
         "--grad-fuse-norm",
         type=float,
         default=50.0,
@@ -356,10 +518,10 @@ def _load_char_text(cfg) -> str:
 
 
 def _apply_backend_defaults(cfg: TrainConfig, args: argparse.Namespace) -> str:
-    """根据 --char / --bpe / 默认 hf 设置路径，返回 backend 名。"""
-    n_modes = sum(bool(x) for x in (args.char, args.bpe, args.hf))
+    """根据 --char / --bpe / --spm / 默认 hf 设置路径，返回 backend 名。"""
+    n_modes = sum(bool(x) for x in (args.char, args.bpe, args.hf, args.spm))
     if n_modes > 1:
-        raise SystemExit("[错误] --char / --bpe / --hf 只能选一个")
+        raise SystemExit("[错误] --char / --bpe / --hf / --spm 只能选一个")
     if args.char:
         cfg.tokenizer_backend = "char"
         cfg.checkpoint_name = cfg.char_checkpoint_name
@@ -370,6 +532,19 @@ def _apply_backend_defaults(cfg: TrainConfig, args: argparse.Namespace) -> str:
         cfg.checkpoint_name = cfg.bpe_checkpoint_name
         cfg.tokenizer_name = cfg.bpe_tokenizer_name
         return "bpe"
+    if args.spm:
+        cfg.tokenizer_backend = "spm"
+        cfg.checkpoint_name = "ckpt_mid120_spm50k.pt"
+        if args.spm_model:
+            cfg.spm_model_path = args.spm_model
+        if args.tokenizer:
+            cfg.spm_model_path = args.tokenizer
+        if args.train_bin is None:
+            cfg.train_bin = "data/spm_v1_50k_unigram_train.bin"
+        if args.val_bin is None:
+            cfg.val_bin = "data/spm_v1_50k_unigram_val.bin"
+        cfg.tokens_meta = "data/tokens_meta_spm_v1_50k_unigram.json"
+        return "spm"
     # 默认 / --hf
     cfg.tokenizer_backend = "hf"
     cfg.checkpoint_name = "ckpt_hf.pt"
@@ -417,6 +592,15 @@ def main() -> int:
             f"block={cfg.block_size}, batch={cfg.batch_size})",
             flush=True,
         )
+        if backend == "spm":
+            apply_tier_data_paths(
+                cfg,
+                args.tier,
+                override_train_bin=args.train_bin is None,
+                override_val_bin=args.val_bin is None,
+                override_spm_model=not args.spm_model and not args.tokenizer,
+                override_tokens_meta=True,
+            )
 
     # CLI 覆盖放在档位之后，这样 --batch-size / --block-size / --lr 才能限性能或改档位默认
     if args.batch_size is not None:
@@ -429,6 +613,11 @@ def main() -> int:
         cfg.warmup_iters = int(args.warmup)
     if args.min_lr is not None:
         cfg.min_lr = float(args.min_lr)
+    if args.eval_iters is not None:
+        if int(args.eval_iters) <= 0:
+            print("[错误] --eval-iters 必须大于 0", file=sys.stderr)
+            return 1
+        cfg.eval_iters = int(args.eval_iters)
 
     if args.checkpoint:
         cp = Path(args.checkpoint)
@@ -472,7 +661,10 @@ def main() -> int:
 
     print(f"设备: {cfg.device}")
     print(f"模式: {backend}")
-    grad_accum = max(1, int(getattr(args, "grad_accum", 1) or 1))
+    if args.grad_accum is None:
+        grad_accum = max(1, int(getattr(cfg, "grad_accum", 1) or 1))
+    else:
+        grad_accum = max(1, int(args.grad_accum))
     args.grad_accum = grad_accum
     print(
         f"有效: batch={cfg.batch_size}, grad_accum={grad_accum}, "
@@ -481,6 +673,7 @@ def main() -> int:
         f"step_sleep={args.step_sleep}, "
         f"lr={cfg.learning_rate:g}, warmup={cfg.warmup_iters}, "
         f"min_lr={cfg.learning_rate if cfg.min_lr is None else cfg.min_lr:g}, "
+        f"eval_iters={cfg.eval_iters}, "
         f"dropout={cfg.dropout}, adam_eps={cfg.adam_eps:g}, "
         f"decay_only_2d={cfg.decay_only_2d}, "
         f"loss_fuse_eps={args.loss_fuse_eps}, "
@@ -489,6 +682,8 @@ def main() -> int:
         f"loss_fuse_high_patience={args.loss_fuse_high_patience}, "
         f"ckpt_rotate={args.ckpt_rotate}, "
         f"probe={bool(args.probe)}, "
+        f"save_gate={bool(args.save_gate)}, "
+        f"reset_best={bool(args.reset_best)}, "
         f"adamw_foreach=False, "
         f"grad_fuse_norm={args.grad_fuse_norm}, "
         f"grad_fuse_steps={args.grad_fuse_steps}",
@@ -526,6 +721,16 @@ def main() -> int:
                 print(f"[错误] 找不到 tokenizer: {tok_path}", file=sys.stderr)
                 return 1
             tokenizer = CharTokenizer.load(str(tok_path))
+        elif backend == "spm":
+            spm_path = _resolve_path(
+                saved_tc.get("spm_model_path") or cfg.spm_model_path
+            )
+            if not spm_path.is_file():
+                print(f"[错误] 找不到 SentencePiece 词表: {spm_path}", file=sys.stderr)
+                return 1
+            tokenizer = SPMTokenizer.load(spm_path)
+            cfg.spm_model_path = _store_rel(spm_path)
+            print(f"词表: {cfg.spm_model_path}")
         else:
             if not tok_path.is_file():
                 print(f"[错误] 找不到 tokenizer: {tok_path}", file=sys.stderr)
@@ -559,6 +764,19 @@ def main() -> int:
             tokenizer = BPETokenizer.load(str(tok_path))
             cfg.vocab_size = tokenizer.vocab_size
             print(f"词表: {tok_path}")
+        elif backend == "spm":
+            spm_path = _resolve_path(cfg.spm_model_path)
+            if not spm_path.is_file():
+                print(
+                    f"[错误] 找不到 SentencePiece 词表: {spm_path}\n"
+                    "请先确认 data/spm_vocabs_v1/spm_v1_50k_unigram.model",
+                    file=sys.stderr,
+                )
+                return 1
+            tokenizer = SPMTokenizer.load(spm_path)
+            cfg.vocab_size = tokenizer.vocab_size
+            cfg.spm_model_path = _store_rel(spm_path)
+            print(f"词表: {cfg.spm_model_path}")
         else:
             print(f"加载 HF tokenizer: {cfg.hf_tokenizer_id} …", flush=True)
             tokenizer = HFTokenizer.load(cfg.hf_tokenizer_id, cache_dir=cfg.hf_cache_dir)
@@ -575,8 +793,12 @@ def main() -> int:
                 text, tokenizer, cfg.block_size, train_ratio=cfg.train_ratio
             )
         else:
+            meta = getattr(cfg, "tokens_meta", None) if backend == "spm" else None
             train_ds, val_ds = load_memmap_datasets(
-                cfg.train_bin, cfg.val_bin, cfg.block_size
+                cfg.train_bin,
+                cfg.val_bin,
+                cfg.block_size,
+                meta_path=meta,
             )
             print(
                 f"memmap: train={cfg.train_bin} ({len(train_ds._mmap):,} tok, dtype={train_ds.dtype}) | "
@@ -585,11 +807,14 @@ def main() -> int:
     except (FileNotFoundError, ValueError) as e:
         print(f"[错误] {e}", file=sys.stderr)
         if backend != "char":
-            print(
-                "请先: python scripts/encode_corpus.py"
-                + (" --bpe" if backend == "bpe" else ""),
-                file=sys.stderr,
-            )
+            if backend == "spm":
+                print("请先: python scripts/encode_spm_corpus_v1.py", file=sys.stderr)
+            else:
+                print(
+                    "请先: python scripts/encode_corpus.py"
+                    + (" --bpe" if backend == "bpe" else ""),
+                    file=sys.stderr,
+                )
         return 1
 
     gpt_cfg = GPTConfig(
@@ -651,12 +876,12 @@ def main() -> int:
         model.eval()
         out = {}
         for split, ds in (("train", train_ds), ("val", val_ds)):
-            losses = torch.zeros(cfg.eval_iters)
-            for i in range(cfg.eval_iters):
+            loss_sum = None
+            for _i in range(cfg.eval_iters):
                 xb, yb = ds.get_batch(cfg.batch_size, cfg.device)
                 _, loss = model(xb, yb)
-                losses[i] = loss.item()
-            out[split] = losses.mean().item()
+                loss_sum = loss.detach() if loss_sum is None else loss_sum + loss.detach()
+            out[split] = float((loss_sum / cfg.eval_iters).item())
         model.train()
         return out
 
@@ -674,6 +899,7 @@ def main() -> int:
         "hf": "last_summary_hf.json",
         "bpe": "last_summary_bpe.json",
         "char": "last_summary_char.json",
+        "spm": "last_summary_spm.json",
     }[backend]
 
     loss_fuse_eps = float(args.loss_fuse_eps)
@@ -699,13 +925,45 @@ def main() -> int:
             flush=True,
         )
 
-    schedule_end = start_iter + cfg.max_iters
-    best_val = float("inf")
-    if ckpt is not None and isinstance(ckpt.get("metrics"), dict):
-        try:
-            best_val = float(ckpt["metrics"].get("val", "inf"))
-        except (TypeError, ValueError):
-            best_val = float("inf")
+    run_end = start_iter + cfg.max_iters
+    try:
+        schedule_end = resolve_schedule_end(
+            start_iter=start_iter,
+            max_iters=cfg.max_iters,
+            cli_schedule_end=getattr(args, "schedule_end", None),
+            saved_schedule_end=None if ckpt is None else ckpt.get("schedule_end"),
+        )
+    except ValueError as e:
+        print(f"[错误] {e}", file=sys.stderr)
+        return EXIT_ERROR
+    start_lr = get_lr(
+        start_iter + 1,
+        max_iters=schedule_end,
+        learning_rate=cfg.learning_rate,
+        warmup_iters=cfg.warmup_iters,
+        min_lr=cfg.min_lr,
+    )
+    end_lr = get_lr(
+        run_end,
+        max_iters=schedule_end,
+        learning_rate=cfg.learning_rate,
+        warmup_iters=cfg.warmup_iters,
+        min_lr=cfg.min_lr,
+    )
+    print(
+        f"学习率日程: schedule_end={schedule_end}，本轮 {start_iter}→{run_end}，"
+        f"下一步 lr={start_lr:.2e}，本轮结束 lr={end_lr:.2e}",
+        flush=True,
+    )
+    inherited_best = initial_best_val(ckpt, reset_best=False)
+    best_val = initial_best_val(ckpt, reset_best=bool(getattr(args, "reset_best", False)))
+    if ckpt is not None and args.reset_best:
+        inherited_s = "inf" if not math.isfinite(inherited_best) else f"{inherited_best:.4f}"
+        print(
+            f"已忽略 checkpoint 中继承的 best_val={inherited_s}（--reset-best），"
+            f"本轮将重新记录 best。不会删除已有 best 文件。",
+            flush=True,
+        )
 
     model.train()
     for step in range(1, cfg.max_iters + 1):
@@ -720,12 +978,12 @@ def main() -> int:
         for group in optimizer.param_groups:
             group["lr"] = lr
         optimizer.zero_grad(set_to_none=True)
-        loss_accum = 0.0
+        loss_sum = None
         for _micro in range(grad_accum):
             xb, yb = train_ds.get_batch(cfg.batch_size, cfg.device)
             _, loss = model(xb, yb)
             (loss / grad_accum).backward()
-            loss_accum += float(loss.item())
+            loss_sum = loss.detach() if loss_sum is None else loss_sum + loss.detach()
         if cfg.grad_clip > 0:
             # 返回值是裁剪前的总范数；foreach=False，避开 MPS 融合核
             grad_norm = _clip_grad_norm(model.parameters(), cfg.grad_clip)
@@ -755,7 +1013,7 @@ def main() -> int:
             )
             return EXIT_ERROR
         optimizer.step()
-        loss_val = loss_accum / grad_accum
+        loss_val = float((loss_sum / grad_accum).item())
 
         # MPS hang / corrupted compute often shows up as NaN/Inf or ~0 loss.
         if loss_fuse_patience > 0 and _loss_is_bad(loss_val, loss_fuse_eps):
@@ -863,6 +1121,7 @@ def main() -> int:
                 )
                 continue
             high_loss_eval_streak = 0
+            want_best = float(metrics["val"]) < best_val
             payload = {
                 "model": model.state_dict(),
                 "optimizer": optimizer.state_dict(),
@@ -870,11 +1129,18 @@ def main() -> int:
                 "train_config": cfg.to_dict(),
                 "iter": it,
                 "metrics": metrics,
+                "best_val": float(metrics["val"]) if want_best else best_val,
+                "schedule_end": schedule_end,
                 "tokenizer_name": cfg.tokenizer_name,
                 "tokenizer_backend": backend,
                 "hf_tokenizer_id": cfg.hf_tokenizer_id if backend == "hf" else None,
+                "spm_model_path": cfg.spm_model_path if backend == "spm" else None,
             }
-            torch.save(payload, cfg.checkpoint_path())
+            tok_label = (
+                cfg.spm_model_path
+                if backend == "spm"
+                else (cfg.hf_tokenizer_id if backend == "hf" else cfg.tokenizer_path())
+            )
             summary = {
                 "iter": it,
                 "metrics": metrics,
@@ -885,9 +1151,67 @@ def main() -> int:
                 "n_embd": cfg.n_embd,
                 "device": cfg.device,
                 "checkpoint": cfg.checkpoint_path(),
-                "tokenizer": cfg.hf_tokenizer_id if backend == "hf" else cfg.tokenizer_path(),
+                "tokenizer": tok_label,
                 "mode": backend,
             }
+            if args.save_gate:
+                main_path = Path(cfg.checkpoint_path())
+                pending_path, request_path, decision_path = _pending_paths(main_path)
+                # 先撤掉旧请求再写 pending，避免监控用上次请求去读尚未完成的文件。
+                _unlink_if_exists(request_path)
+                _unlink_if_exists(decision_path)
+                _unlink_if_exists(pending_path.with_name(pending_path.name + ".tmp"))
+                _atomic_torch_save(payload, pending_path)
+                request = {
+                    "iter": it,
+                    "train": float(metrics["train"]),
+                    "val": float(metrics["val"]),
+                    "grad_norm": float(grad_norm),
+                    "lr": float(lr),
+                    "want_best": bool(want_best),
+                    "best_val_so_far": None if not math.isfinite(best_val) else float(best_val),
+                    "pending": _store_rel(pending_path),
+                    "main": _store_rel(main_path),
+                    "best": _store_rel(Path(cfg.best_checkpoint_path())),
+                    "loss_fuse_eps": float(loss_fuse_eps),
+                    "loss_fuse_high": float(loss_fuse_high),
+                    "ckpt_rotate": int(ckpt_rotate),
+                }
+                _atomic_write_json(request_path, request)
+                print(
+                    f"已写待核准权重 → {pending_path}，等待监控确认后才写入主/best",
+                    flush=True,
+                )
+                decision = _wait_save_decision(
+                    decision_path, it, float(args.save_gate_timeout)
+                )
+                kind = decision.get("decision")
+                if kind != "approve":
+                    reason = decision.get("reason", kind)
+                    print(
+                        f"[暂停] 监控未核准保存 iter {it}：{reason}。"
+                        f"主 checkpoint 未被覆盖: {main_path}"
+                        f"（退出码 {EXIT_PAUSED}）",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return EXIT_PAUSED
+                if want_best or decision.get("approved_best"):
+                    best_val = float(metrics["val"])
+                print(
+                    f"监控已核准 iter {it}，主 ckpt 已由监控写入 → {main_path}",
+                    flush=True,
+                )
+                Path(cfg.checkpoint_dir, summary_name).write_text(
+                    json.dumps(summary, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                Path(cfg.checkpoint_dir, "last_summary.json").write_text(
+                    json.dumps(summary, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                continue
+            torch.save(payload, cfg.checkpoint_path())
             Path(cfg.checkpoint_dir, summary_name).write_text(
                 json.dumps(summary, ensure_ascii=False, indent=2),
                 encoding="utf-8",
@@ -897,8 +1221,10 @@ def main() -> int:
                 encoding="utf-8",
             )
             print(f"已保存 checkpoint → {cfg.checkpoint_path()}", flush=True)
-            _rotate_checkpoint(Path(cfg.checkpoint_path()), ckpt_rotate, it)
-            if float(metrics["val"]) < best_val:
+            _rotate_checkpoint(
+                Path(cfg.checkpoint_path()), ckpt_rotate, it, payload=payload
+            )
+            if want_best:
                 best_val = float(metrics["val"])
                 best_path = cfg.best_checkpoint_path()
                 torch.save(payload, best_path)

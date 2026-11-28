@@ -1,0 +1,380 @@
+{
+  "created": "2026-11-26T03:24:43+0800",
+  "corpus_dirs": [
+    "data/spm_corpus_v1",
+    "data/spm_corpus_v2",
+    "data/spm_corpus_v3"
+  ],
+  "out_dir": "data/spm_vocabs_v2",
+  "train_lines": {
+    "sources": {
+      "data/spm_corpus_v1/zh.txt": {
+        "size": 1073716456,
+        "mtime": 1794541965,
+        "lang": "zh"
+      },
+      "data/spm_corpus_v2/zh.txt": {
+        "size": 2276332587,
+        "mtime": 1794936486,
+        "lang": "zh"
+      },
+      "data/spm_corpus_v3/zh.txt": {
+        "size": 4751807580,
+        "mtime": 1795599919,
+        "lang": "zh"
+      },
+      "data/spm_corpus_v1/en.txt": {
+        "size": 1073741602,
+        "mtime": 1794541966,
+        "lang": "en"
+      },
+      "data/spm_corpus_v2/en.txt": {
+        "size": 1170370120,
+        "mtime": 1794936486,
+        "lang": "en"
+      },
+      "data/spm_corpus_v3/en.txt": {
+        "size": 2241510487,
+        "mtime": 1795599922,
+        "lang": "en"
+      },
+      "data/spm_corpus_v1/ja.txt": {
+        "size": 1073739658,
+        "mtime": 1794541966,
+        "lang": "ja"
+      },
+      "data/spm_corpus_v2/ja.txt": {
+        "size": 1471023752,
+        "mtime": 1794936487,
+        "lang": "ja"
+      },
+      "data/spm_corpus_v3/ja.txt": {
+        "size": 2573823718,
+        "mtime": 1795599925,
+        "lang": "ja"
+      }
+    },
+    "max_sentence_bytes": 8192,
+    "lang_ratio": {
+      "zh": 48,
+      "en": 27,
+      "ja": 25
+    },
+    "targets": {
+      "zh": 7974439482,
+      "en": 4485622209,
+      "ja": 4153353897
+    },
+    "seed": 20261125,
+    "status": "ok",
+    "path": "data/spm_vocabs_v2/train_lines.txt",
+    "bytes": 16562037418,
+    "lines": 98255322,
+    "per_lang": {
+      "zh": {
+        "avail_bytes": 8101856623,
+        "target_bytes": 7974439482,
+        "kept_text_bytes": 7914213500,
+        "kept_file_bytes": 7949646956,
+        "kept_lines": 35433456,
+        "source_wrapped_lines": 35998617,
+        "source_longish_lines": 3074,
+        "seen_text_bytes": 8040631066,
+        "keep_pct": 97.684,
+        "sources": [
+          "data/spm_corpus_v1/zh.txt",
+          "data/spm_corpus_v2/zh.txt",
+          "data/spm_corpus_v3/zh.txt"
+        ]
+      },
+      "en": {
+        "avail_bytes": 4485622209,
+        "target_bytes": 4485622209,
+        "kept_text_bytes": 4429476715,
+        "kept_file_bytes": 4467764096,
+        "kept_lines": 38287381,
+        "source_wrapped_lines": 38287381,
+        "source_longish_lines": 0,
+        "seen_text_bytes": 4429476715,
+        "keep_pct": 98.748,
+        "sources": [
+          "data/spm_corpus_v1/en.txt",
+          "data/spm_corpus_v2/en.txt",
+          "data/spm_corpus_v3/en.txt"
+        ]
+      },
+      "ja": {
+        "avail_bytes": 5118587128,
+        "target_bytes": 4153353897,
+        "kept_text_bytes": 4120091881,
+        "kept_file_bytes": 4144626366,
+        "kept_lines": 24534485,
+        "source_wrapped_lines": 30234099,
+        "source_longish_lines": 7,
+        "seen_text_bytes": 5077628059,
+        "keep_pct": 80.493,
+        "sources": [
+          "data/spm_corpus_v1/ja.txt",
+          "data/spm_corpus_v2/ja.txt",
+          "data/spm_corpus_v3/ja.txt"
+        ]
+      }
+    },
+    "lang_share_pct": {
+      "zh": 48.07,
+      "en": 26.904,
+      "ja": 25.025
+    },
+    "seconds": 755.5
+  },
+  "lang_ratio": {
+    "zh": 48,
+    "en": 27,
+    "ja": 25
+  },
+  "settings": {
+    "character_coverage": 0.9995,
+    "byte_fallback": true,
+    "split_digits": true,
+    "train_extremely_large_corpus": true,
+    "max_sentence_length": 8192,
+    "threads": 4,
+    "input_sentence_size": 8000000,
+    "shuffle_input_sentence": true,
+    "num_sub_iterations": 2,
+    "special_tokens": {
+      "<unk>": 0,
+      "<s>": 1,
+      "</s>": 2,
+      "<pad>": 3
+    }
+  },
+  "models": [
+    {
+      "name": "spm_v2_50k_unigram",
+      "model_type": "unigram",
+      "requested_vocab_size": 50000,
+      "model_path": "data/spm_vocabs_v2/spm_v2_50k_unigram.model",
+      "vocab_path": "data/spm_vocabs_v2/spm_v2_50k_unigram.vocab",
+      "bytes_model": 1061257,
+      "bytes_vocab": 863120,
+      "seconds": 26188.0,
+      "hard_vocab_limit": true,
+      "character_coverage": 0.9995,
+      "input_sentence_size": 8000000,
+      "vocab_size": 50000,
+      "unk_id": 0,
+      "bos_id": 1,
+      "eos_id": 2,
+      "pad_id": 3,
+      "samples": {
+        "zh": {
+          "text": "数学是研究数量、结构以及空间等概念及其变化的一门学科。",
+          "n_pieces": 16,
+          "pieces": [
+            "▁",
+            "数学",
+            "是",
+            "研究",
+            "数量",
+            "、",
+            "结构",
+            "以及",
+            "空间",
+            "等",
+            "概念",
+            "及其",
+            "变化的",
+            "一门",
+            "学科",
+            "。"
+          ],
+          "ids": [
+            261,
+            2308,
+            302,
+            474,
+            3015,
+            263,
+            1011,
+            636,
+            1503,
+            324,
+            2172,
+            1591,
+            15745,
+            17969,
+            2026,
+            262
+          ],
+          "decode_ok": true,
+          "decoded": "数学是研究数量、结构以及空间等概念及其变化的一门学科。"
+        },
+        "en": {
+          "text": "Anarchism is a political philosophy and movement that is skeptical of authority.",
+          "n_pieces": 18,
+          "pieces": [
+            "▁An",
+            "arch",
+            "ism",
+            "▁is",
+            "▁a",
+            "▁political",
+            "▁philosophy",
+            "▁and",
+            "▁movement",
+            "▁that",
+            "▁is",
+            "▁",
+            "sk",
+            "eptic",
+            "al",
+            "▁of",
+            "▁authority",
+            "."
+          ],
+          "ids": [
+            2118,
+            13167,
+            1735,
+            299,
+            278,
+            3862,
+            15415,
+            272,
+            5402,
+            303,
+            299,
+            261,
+            5208,
+            31234,
+            517,
+            271,
+            9836,
+            264
+          ],
+          "decode_ok": true,
+          "decoded": "Anarchism is a political philosophy and movement that is skeptical of authority."
+        },
+        "ja": {
+          "text": "アンパサンドは、並立助詞「…と…」を意味する記号である。",
+          "n_pieces": 19,
+          "pieces": [
+            "▁",
+            "アン",
+            "パ",
+            "サンド",
+            "は",
+            "、",
+            "並",
+            "立",
+            "助",
+            "詞",
+            "「",
+            "...",
+            "と",
+            "...",
+            "」",
+            "を意味する",
+            "記号",
+            "である",
+            "。"
+          ],
+          "ids": [
+            261,
+            3192,
+            2936,
+            32868,
+            290,
+            263,
+            15027,
+            580,
+            1912,
+            15223,
+            354,
+            1420,
+            304,
+            1420,
+            332,
+            23089,
+            30996,
+            496,
+            262
+          ],
+          "decode_ok": false,
+          "decoded": "アンパサンドは、並立助詞「...と...」を意味する記号である。"
+        }
+      }
+    }
+  ],
+  "compare": {
+    "old_model": "data/spm_vocabs_v1/spm_v1_50k_unigram.model",
+    "new_model": "data/spm_vocabs_v2/spm_v2_50k_unigram.model",
+    "sample_per_lang": 4000,
+    "languages": {
+      "zh": {
+        "old": {
+          "docs": 1582,
+          "chars": 246366,
+          "tokens": 184666,
+          "unks": 0,
+          "unk_rate": 0.0,
+          "chars_per_token": 1.3341,
+          "tokens_per_1000_chars": 749.56
+        },
+        "new": {
+          "docs": 1582,
+          "chars": 246366,
+          "tokens": 172670,
+          "unks": 0,
+          "unk_rate": 0.0,
+          "chars_per_token": 1.4268,
+          "tokens_per_1000_chars": 700.87
+        }
+      },
+      "en": {
+        "old": {
+          "docs": 2570,
+          "chars": 603312,
+          "tokens": 143515,
+          "unks": 0,
+          "unk_rate": 0.0,
+          "chars_per_token": 4.2038,
+          "tokens_per_1000_chars": 237.88
+        },
+        "new": {
+          "docs": 2570,
+          "chars": 603312,
+          "tokens": 145658,
+          "unks": 0,
+          "unk_rate": 0.0,
+          "chars_per_token": 4.142,
+          "tokens_per_1000_chars": 241.43
+        }
+      },
+      "ja": {
+        "old": {
+          "docs": 2433,
+          "chars": 209677,
+          "tokens": 114590,
+          "unks": 0,
+          "unk_rate": 0.0,
+          "chars_per_token": 1.8298,
+          "tokens_per_1000_chars": 546.51
+        },
+        "new": {
+          "docs": 2433,
+          "chars": 209677,
+          "tokens": 118041,
+          "unks": 0,
+          "unk_rate": 0.0,
+          "chars_per_token": 1.7763,
+          "tokens_per_1000_chars": 562.97
+        }
+      }
+    }
+  },
+  "errors": [],
+  "elapsed_seconds": 26948.4,
+  "note": "仅词表，供下次 300M 使用；未接入模型训练，未重编码正式 bin。未改动 data/spm_vocabs_v1/。"
+}

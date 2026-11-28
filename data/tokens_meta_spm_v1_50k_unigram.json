@@ -1,0 +1,70 @@
+{
+  "tokenizer": "data/spm_vocabs_v1/spm_v1_50k_unigram.model",
+  "tokenizer_backend": "spm",
+  "vocab_size": 50000,
+  "eos_id": 2,
+  "unk_id": 0,
+  "bos_id": 1,
+  "pad_id": 3,
+  "dtype": "uint16",
+  "train_ratio": 0.9,
+  "seed": 1337,
+  "split": "per-language documents",
+  "doc_separator": "</s>",
+  "smoke": false,
+  "corpus_dir": "data/spm_corpus_v1",
+  "corpus_files": [
+    "data/spm_corpus_v1/zh.txt",
+    "data/spm_corpus_v1/en.txt",
+    "data/spm_corpus_v1/ja.txt"
+  ],
+  "languages": {
+    "zh": {
+      "path": "data/spm_corpus_v1/zh.txt",
+      "docs_total": 1078035,
+      "docs_train": 970232,
+      "docs_val": 107803,
+      "tokens_train": 238281210,
+      "tokens_val": 26178897,
+      "chars": 393408338,
+      "bytes": 1071558998,
+      "skipped_empty": 0,
+      "seconds": 46.9,
+      "docs_listed": 1078035
+    },
+    "en": {
+      "path": "data/spm_corpus_v1/en.txt",
+      "docs_total": 1173116,
+      "docs_train": 1055805,
+      "docs_val": 117311,
+      "tokens_train": 232504456,
+      "tokens_val": 25819529,
+      "chars": 1066298659,
+      "bytes": 1071357050,
+      "skipped_empty": 0,
+      "seconds": 71.3,
+      "docs_listed": 1173116
+    },
+    "ja": {
+      "path": "data/spm_corpus_v1/ja.txt",
+      "docs_total": 925793,
+      "docs_train": 833214,
+      "docs_val": 92579,
+      "tokens_train": 184864052,
+      "tokens_val": 20553687,
+      "chars": 384819254,
+      "bytes": 1071687681,
+      "skipped_empty": 0,
+      "seconds": 47.6,
+      "docs_listed": 925793
+    }
+  },
+  "n_train": 655649718,
+  "n_val": 72552113,
+  "n_tokens": 728201831,
+  "n_train_docs": 2859251,
+  "n_val_docs": 317693,
+  "train_bin": "data/spm_v1_50k_unigram_train.bin",
+  "val_bin": "data/spm_v1_50k_unigram_val.bin",
+  "encode_seconds": 165.9
+}

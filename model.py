@@ -1,13 +1,16 @@
-"""微型 GPT：因果自注意力 + MLP 的字符级语言模型。"""
+"""微型 GPT：因果自注意力 + MLP 的语言模型。"""
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+# 每层缓存：(k, v)，形状均为 (B, n_head, T, head_dim)
+KVCache = Tuple[torch.Tensor, torch.Tensor]
 
 
 @dataclass
@@ -22,7 +25,11 @@ class GPTConfig:
 
 
 class CausalSelfAttention(nn.Module):
-    """多头因果自注意力：只看当前位置及之前的 token。"""
+    """多头因果自注意力：只看当前位置及之前的 token。
+
+    训练时走 scaled_dot_product_attention（有则用之）；生成时可传入 KV cache，
+    只对新建 token 算 QKV，避免每步完整重算前文。
+    """
 
     def __init__(self, config: GPTConfig):
         super().__init__()
@@ -31,21 +38,25 @@ class CausalSelfAttention(nn.Module):
         self.n_embd = config.n_embd
         self.head_dim = config.n_embd // config.n_head
 
-        # 一次算出 Q、K、V
         self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd, bias=config.bias)
         self.c_proj = nn.Linear(config.n_embd, config.n_embd, bias=config.bias)
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
 
-        # 下三角 mask：阻止看到未来 token
+        # 仅给没有 SDPA 的回退路径用
         self.register_buffer(
             "mask",
             torch.tril(torch.ones(config.block_size, config.block_size)).view(
                 1, 1, config.block_size, config.block_size
             ),
+            persistent=False,
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        kv_cache: Optional[KVCache] = None,
+    ) -> Tuple[torch.Tensor, KVCache]:
         B, T, C = x.shape
         qkv = self.c_attn(x)
         q, k, v = qkv.split(self.n_embd, dim=2)
@@ -54,13 +65,27 @@ class CausalSelfAttention(nn.Module):
         k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
 
-        att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.head_dim))
-        att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float("-inf"))
-        att = F.softmax(att, dim=-1)
-        att = self.attn_dropout(att)
-        y = att @ v  # (B, n_head, T, head_dim)
+        if kv_cache is not None:
+            k = torch.cat([kv_cache[0], k], dim=2)
+            v = torch.cat([kv_cache[1], v], dim=2)
+        new_cache: KVCache = (k, v)
+
+        dropout_p = self.attn_dropout.p if self.training else 0.0
+        # 解码一步时 q 长度是 1、k 是全文，不能用 is_causal（它假定 q、k 等长）
+        is_causal = q.size(-2) == k.size(-2)
+        if hasattr(F, "scaled_dot_product_attention"):
+            y = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=dropout_p, is_causal=is_causal
+            )
+        else:
+            att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.head_dim))
+            if is_causal:
+                att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float("-inf"))
+            att = F.softmax(att, dim=-1)
+            att = self.attn_dropout(att)
+            y = att @ v
         y = y.transpose(1, 2).contiguous().view(B, T, C)
-        return self.resid_dropout(self.c_proj(y))
+        return self.resid_dropout(self.c_proj(y)), new_cache
 
 
 class MLP(nn.Module):
@@ -86,10 +111,15 @@ class Block(nn.Module):
         self.ln2 = nn.LayerNorm(config.n_embd)
         self.mlp = MLP(config)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.attn(self.ln1(x))
+    def forward(
+        self,
+        x: torch.Tensor,
+        kv_cache: Optional[KVCache] = None,
+    ) -> Tuple[torch.Tensor, KVCache]:
+        attn_out, new_cache = self.attn(self.ln1(x), kv_cache=kv_cache)
+        x = x + attn_out
         x = x + self.mlp(self.ln2(x))
-        return x
+        return x, new_cache
 
 
 class GPT(nn.Module):
@@ -102,8 +132,8 @@ class GPT(nn.Module):
 
         self.transformer = nn.ModuleDict(
             dict(
-                wte=nn.Embedding(config.vocab_size, config.n_embd),  # token embedding
-                wpe=nn.Embedding(config.block_size, config.n_embd),  # 位置 embedding
+                wte=nn.Embedding(config.vocab_size, config.n_embd),
+                wpe=nn.Embedding(config.block_size, config.n_embd),
                 drop=nn.Dropout(config.dropout),
                 h=nn.ModuleList([Block(config) for _ in range(config.n_layer)]),
                 ln_f=nn.LayerNorm(config.n_embd),
@@ -116,13 +146,11 @@ class GPT(nn.Module):
         self.apply(self._init_weights)
         # 残差投影再缩一次：层数越多，初始残差流越大。按 GPT-2 / nanoGPT
         # 用 1/sqrt(2L) 压低注意力输出（c_proj）和 MLP 输出（proj），减轻后期膨胀。
-        # 其余 Linear / Embedding 仍保持 N(0, 0.02)。
         resid_std = 0.02 / math.sqrt(2 * config.n_layer)
         for pn, p in self.named_parameters():
             if pn.endswith("c_proj.weight") or pn.endswith("mlp.proj.weight"):
                 torch.nn.init.normal_(p, mean=0.0, std=resid_std)
         n_params = sum(p.numel() for p in self.parameters())
-        # 打印放在外部；这里只算好供调用方使用
         self._n_params = n_params
 
     def _init_weights(self, module: nn.Module) -> None:
@@ -137,21 +165,31 @@ class GPT(nn.Module):
         self,
         idx: torch.Tensor,
         targets: Optional[torch.Tensor] = None,
-    ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+        kv_cache: Optional[List[KVCache]] = None,
+        use_cache: bool = False,
+    ):
         """
         idx: (B, T) token ids
         返回 logits (B, T, vocab)，若给了 targets 则额外返回标量 loss。
+        use_cache=True 时再返回每层 KV cache。
         """
         B, T = idx.shape
-        if T > self.config.block_size:
+        past_len = 0
+        if kv_cache is not None:
+            past_len = int(kv_cache[0][0].size(2))
+        if past_len + T > self.config.block_size:
             raise ValueError(
-                f"序列长度 {T} 超过 block_size={self.config.block_size}"
+                f"序列长度 {past_len + T} 超过 block_size={self.config.block_size}"
             )
 
-        pos = torch.arange(0, T, dtype=torch.long, device=idx.device)
+        pos = torch.arange(past_len, past_len + T, dtype=torch.long, device=idx.device)
         x = self.transformer.drop(self.transformer.wte(idx) + self.transformer.wpe(pos))
-        for block in self.transformer.h:
-            x = block(x)
+        new_cache: List[KVCache] = []
+        for i, block in enumerate(self.transformer.h):
+            layer_cache = kv_cache[i] if kv_cache is not None else None
+            x, layer_new = block(x, kv_cache=layer_cache)
+            if use_cache:
+                new_cache.append(layer_new)
         x = self.transformer.ln_f(x)
         logits = self.lm_head(x)
 
@@ -161,6 +199,8 @@ class GPT(nn.Module):
                 logits.view(-1, logits.size(-1)),
                 targets.view(-1),
             )
+        if use_cache:
+            return logits, loss, new_cache
         return logits, loss
 
     @torch.no_grad()
@@ -172,14 +212,21 @@ class GPT(nn.Module):
         top_k: Optional[int] = None,
         token_callback: Optional[Callable[[int], None]] = None,
     ) -> torch.Tensor:
-        """自回归采样：每次根据已有上下文预测下一个 token。
+        """自回归采样：用 KV cache，每步只计算新建 token 的注意力。
 
         若传入 token_callback，每采样出一个新 token id 就立刻调用一次，
         便于流式打印（不必等整段结束）。
         """
+        kv_cache: Optional[List[KVCache]] = None
         for _ in range(max_new_tokens):
-            idx_cond = idx[:, -self.config.block_size :]
-            logits, _ = self(idx_cond)
+            past_len = 0 if kv_cache is None else int(kv_cache[0][0].size(2))
+            if kv_cache is None or past_len >= self.config.block_size:
+                idx_cond = idx[:, -self.config.block_size :]
+                logits, _, kv_cache = self(idx_cond, use_cache=True)
+            else:
+                logits, _, kv_cache = self(
+                    idx[:, -1:], kv_cache=kv_cache, use_cache=True
+                )
             logits = logits[:, -1, :] / max(temperature, 1e-8)
             if top_k is not None:
                 v, _ = torch.topk(logits, min(top_k, logits.size(-1)))

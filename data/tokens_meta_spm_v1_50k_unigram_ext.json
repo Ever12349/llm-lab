@@ -1,0 +1,86 @@
+{
+  "tokenizer": "data/spm_vocabs_v1/spm_v1_50k_unigram.model",
+  "tokenizer_backend": "spm",
+  "vocab_size": 50000,
+  "eos_id": 2,
+  "unk_id": 0,
+  "bos_id": 1,
+  "pad_id": 3,
+  "dtype": "uint16",
+  "train_ratio": 0.9,
+  "seed": 1337,
+  "split": "per-language documents, v1 then v2",
+  "doc_separator": "</s>",
+  "smoke": false,
+  "corpus_dirs": [
+    "data/spm_corpus_v1",
+    "data/spm_corpus_v2"
+  ],
+  "corpus_files": [
+    "data/spm_corpus_v1/zh.txt",
+    "data/spm_corpus_v2/zh.txt",
+    "data/spm_corpus_v1/en.txt",
+    "data/spm_corpus_v2/en.txt",
+    "data/spm_corpus_v1/ja.txt",
+    "data/spm_corpus_v2/ja.txt"
+  ],
+  "languages": {
+    "zh": {
+      "paths": [
+        "data/spm_corpus_v1/zh.txt",
+        "data/spm_corpus_v2/zh.txt"
+      ],
+      "docs_total": 1745785,
+      "docs_train": 1571207,
+      "docs_val": 174578,
+      "tokens_train": 712717892,
+      "tokens_val": 79552639,
+      "chars": 1209673517,
+      "bytes": 3346549541,
+      "skipped_empty": 0,
+      "seconds": 118.1,
+      "docs_listed": 1745785
+    },
+    "en": {
+      "paths": [
+        "data/spm_corpus_v1/en.txt",
+        "data/spm_corpus_v2/en.txt"
+      ],
+      "docs_total": 2427744,
+      "docs_train": 2184970,
+      "docs_val": 242774,
+      "tokens_train": 485519850,
+      "tokens_val": 53730861,
+      "chars": 2228604621,
+      "bytes": 2239181114,
+      "skipped_empty": 0,
+      "seconds": 143.6,
+      "docs_listed": 2427744
+    },
+    "ja": {
+      "paths": [
+        "data/spm_corpus_v1/ja.txt",
+        "data/spm_corpus_v2/ja.txt"
+      ],
+      "docs_total": 2148819,
+      "docs_train": 1933938,
+      "docs_val": 214881,
+      "tokens_train": 445727508,
+      "tokens_val": 49342425,
+      "chars": 901432734,
+      "bytes": 2539584403,
+      "skipped_empty": 0,
+      "seconds": 106.5,
+      "docs_listed": 2148819
+    }
+  },
+  "n_train": 1643965250,
+  "n_val": 182625925,
+  "n_tokens": 1826591175,
+  "n_train_docs": 5690115,
+  "n_val_docs": 632233,
+  "train_bin": "data/spm_v1_50k_unigram_ext_train.bin",
+  "val_bin": "data/spm_v1_50k_unigram_ext_val.bin",
+  "encode_seconds": 368.2,
+  "note": "扩展编码；未覆盖 data/spm_v1_50k_unigram_{train,val}.bin。"
+}

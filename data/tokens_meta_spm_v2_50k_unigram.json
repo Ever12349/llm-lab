@@ -1,0 +1,103 @@
+{
+  "tokenizer": "data/spm_vocabs_v2/spm_v2_50k_unigram.model",
+  "tokenizer_backend": "spm",
+  "vocab_size": 50000,
+  "eos_id": 2,
+  "unk_id": 0,
+  "bos_id": 1,
+  "pad_id": 3,
+  "dtype": "uint16",
+  "train_ratio": 0.9,
+  "seed": 1337,
+  "split": "per-language documents, v1 then v2 then v3",
+  "doc_separator": "</s>",
+  "smoke": false,
+  "corpus_dirs": [
+    "data/spm_corpus_v1",
+    "data/spm_corpus_v2",
+    "data/spm_corpus_v3"
+  ],
+  "corpus_files": [
+    "data/spm_corpus_v1/zh.txt",
+    "data/spm_corpus_v2/zh.txt",
+    "data/spm_corpus_v3/zh.txt",
+    "data/spm_corpus_v1/en.txt",
+    "data/spm_corpus_v2/en.txt",
+    "data/spm_corpus_v3/en.txt",
+    "data/spm_corpus_v1/ja.txt",
+    "data/spm_corpus_v2/ja.txt",
+    "data/spm_corpus_v3/ja.txt"
+  ],
+  "languages": {
+    "zh": {
+      "paths": [
+        "data/spm_corpus_v1/zh.txt",
+        "data/spm_corpus_v2/zh.txt",
+        "data/spm_corpus_v3/zh.txt"
+      ],
+      "docs_total": 16170270,
+      "docs_train": 14553244,
+      "docs_val": 1617026,
+      "tokens_train": 1742092446,
+      "tokens_val": 194182565,
+      "chars": 2907169514,
+      "bytes": 8068178682,
+      "skipped_empty": 0,
+      "seconds": 2562.1,
+      "docs_listed": 16170270
+    },
+    "en": {
+      "paths": [
+        "data/spm_corpus_v1/en.txt",
+        "data/spm_corpus_v2/en.txt",
+        "data/spm_corpus_v3/en.txt"
+      ],
+      "docs_total": 9569621,
+      "docs_train": 8612659,
+      "docs_val": 956962,
+      "tokens_train": 1008929065,
+      "tokens_val": 112073383,
+      "chars": 4448542974,
+      "bytes": 4465265812,
+      "skipped_empty": 0,
+      "seconds": 2190.7,
+      "docs_listed": 9569621
+    },
+    "ja": {
+      "paths": [
+        "data/spm_corpus_v1/ja.txt",
+        "data/spm_corpus_v2/ja.txt",
+        "data/spm_corpus_v3/ja.txt"
+      ],
+      "docs_total": 4815536,
+      "docs_train": 4333983,
+      "docs_val": 481553,
+      "tokens_train": 922453723,
+      "tokens_val": 102434893,
+      "chars": 1835834891,
+      "bytes": 5107904036,
+      "skipped_empty": 0,
+      "seconds": 1660.2,
+      "docs_listed": 4815536
+    }
+  },
+  "n_train": 3673475234,
+  "n_val": 408690841,
+  "n_tokens": 4082166075,
+  "n_train_docs": 27499886,
+  "n_val_docs": 3055541,
+  "train_bin": "data/spm_v2_50k_unigram_train.bin",
+  "val_bin": "data/spm_v2_50k_unigram_val.bin",
+  "encode_seconds": 6413.1,
+  "train_token_share_pct": {
+    "zh": 47.42,
+    "en": 27.47,
+    "ja": 25.11
+  },
+  "train_token_targets_pct": {
+    "zh": 48,
+    "en": 27,
+    "ja": 25
+  },
+  "note": "用 v2 50k Unigram 编码 v1+v2+v3；未覆盖 data/spm_v1_50k_unigram_*.bin、ext 或 ext2。"
+}

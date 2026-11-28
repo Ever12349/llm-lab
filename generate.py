@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 from typing import List
 
-from config import MODEL_TIERS, TrainConfig, apply_model_tier, pick_device
-from tokenizer import BPETokenizer, CharTokenizer, HFTokenizer, load_tokenizer
+from config import MODEL_TIERS, TrainConfig, apply_model_tier, apply_tier_data_paths, pick_device
+from tokenizer import BPETokenizer, CharTokenizer, HFTokenizer, SPMTokenizer, load_tokenizer
+
+ROOT = Path(__file__).resolve().parent
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,10 +51,20 @@ def parse_args() -> argparse.Namespace:
         help="加载字符版对照：ckpt_char.pt + tokenizer.json",
     )
     p.add_argument(
+        "--spm",
+        action="store_true",
+        help="加载 50k SentencePiece 词表；默认 mid120 checkpoint，可用 --tier mid300 改到 v2 词表与对应权重",
+    )
+    p.add_argument(
+        "--spm-model",
+        default=None,
+        help="SentencePiece .model 路径（默认读 checkpoint / config）",
+    )
+    p.add_argument(
         "--tier",
         default=None,
         choices=sorted(MODEL_TIERS.keys()),
-        help="模型档位：mid100 → checkpoints/ckpt_hf_mid100.pt",
+        help="模型档位：mid100 / mid200 / mid120 / mid300 → 对应默认 checkpoint",
     )
     return p.parse_args()
 
@@ -60,9 +72,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     cfg = TrainConfig()
-    n_modes = sum(bool(x) for x in (args.char, args.bpe, args.hf))
+    n_modes = sum(bool(x) for x in (args.char, args.bpe, args.hf, args.spm))
     if n_modes > 1:
-        print("[错误] --char / --bpe / --hf 只能选一个", file=sys.stderr)
+        print("[错误] --char / --bpe / --hf / --spm 只能选一个", file=sys.stderr)
         return 1
 
     if args.char:
@@ -73,6 +85,21 @@ def main() -> int:
         cfg.checkpoint_name = cfg.bpe_checkpoint_name
         cfg.tokenizer_name = cfg.bpe_tokenizer_name
         backend = "bpe"
+    elif args.spm:
+        cfg.tokenizer_backend = "spm"
+        cfg.checkpoint_name = "ckpt_mid120_spm50k.pt"
+        backend = "spm"
+        if args.spm_model:
+            cfg.spm_model_path = args.spm_model
+        if args.tokenizer:
+            cfg.spm_model_path = args.tokenizer
+        if args.tier:
+            apply_model_tier(cfg, args.tier)
+            apply_tier_data_paths(
+                cfg,
+                args.tier,
+                override_spm_model=not args.spm_model and not args.tokenizer,
+            )
     else:
         cfg.checkpoint_name = "ckpt_hf.pt"
         backend = "hf"
@@ -142,6 +169,22 @@ def main() -> int:
         load_from = str(local_dir) if local_dir.is_dir() else hf_id
         print(f"加载 HF tokenizer: {load_from}", file=sys.stderr, flush=True)
         tokenizer = HFTokenizer.load(load_from, cache_dir=cache)
+    elif backend == "spm":
+        spm_rel = (
+            args.spm_model
+            or args.tokenizer
+            or ckpt.get("spm_model_path")
+            or saved_tc.get("spm_model_path")
+            or cfg.spm_model_path
+        )
+        spm_path = Path(spm_rel)
+        if not spm_path.is_absolute():
+            spm_path = ROOT / spm_path
+        if not spm_path.is_file():
+            print(f"[错误] 找不到 SentencePiece 词表: {spm_path}", file=sys.stderr)
+            return 1
+        print(f"加载 SentencePiece: {spm_path}", file=sys.stderr, flush=True)
+        tokenizer = SPMTokenizer.load(spm_path)
     else:
         if not tok_path.is_file():
             print(f"[错误] 找不到 tokenizer: {tok_path.resolve()}", file=sys.stderr)

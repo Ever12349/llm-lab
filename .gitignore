@@ -37,6 +37,8 @@ data/**/*.pid
 data/**/parts/
 data/spm_corpus_v1/
 data/spm_corpus_v1_smoke/
+data/spm_corpus_v2/
+data/spm_corpus_v2_smoke/
 data/seed_v2_zh_clean/
 data/seed_v2_zh_hq/
 data/seed_v2_zh_hq_v2/
@@ -44,3 +46,7 @@ data/corpus/*.txt
 data/seed/*.txt
 data/input.txt
 data/input.*.txt
+
+# v3 扩容语料（文本、缓存、进度）；meta 仍按 tokens_meta*.json 规则保留在仓库外的 bin/txt 忽略范围内
+data/spm_corpus_v3/
+data/spm_corpus_v3_smoke/

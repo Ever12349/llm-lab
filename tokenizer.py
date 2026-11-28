@@ -1,4 +1,4 @@
-"""Tokenizer：字符级 / 自训 BPE / Hugging Face AutoTokenizer。"""
+"""Tokenizer：字符级 / 自训 BPE / Hugging Face AutoTokenizer / SentencePiece。"""
 from __future__ import annotations
 
 import json
@@ -153,6 +153,58 @@ class HFTokenizer:
         self._tok.save_pretrained(str(path))
 
 
+class SPMTokenizer:
+    """本地 SentencePiece 词表（.model）。encode 不加特殊符，由调用方按需插入 eos。"""
+
+    def __init__(self, processor, path: str | Path):
+        self._sp = processor
+        self.path = str(path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SPMTokenizer":
+        try:
+            import sentencepiece as spm
+        except ImportError as e:
+            raise ImportError(
+                "未安装 sentencepiece。请先: pip install sentencepiece"
+            ) from e
+        path = Path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"找不到 SentencePiece 词表: {path}")
+        processor = spm.SentencePieceProcessor()
+        if not processor.Load(str(path)):
+            raise RuntimeError(f"无法加载 SentencePiece 词表: {path}")
+        return cls(processor, path)
+
+    @property
+    def vocab_size(self) -> int:
+        return int(self._sp.GetPieceSize())
+
+    @property
+    def unk_id(self) -> int:
+        return int(self._sp.unk_id())
+
+    @property
+    def bos_id(self) -> int:
+        return int(self._sp.bos_id())
+
+    @property
+    def eos_id(self) -> int:
+        return int(self._sp.eos_id())
+
+    @property
+    def pad_id(self) -> int:
+        return int(self._sp.pad_id())
+
+    def encode(self, text: str) -> List[int]:
+        return list(self._sp.EncodeAsIds(text))
+
+    def decode(self, ids: Sequence[int]) -> str:
+        return self._sp.DecodeIds([int(i) for i in ids])
+
+
+
+
 def load_tokenizer(path: str | Path):
     """按本地文件内容自动识别字符版或自训 BPE。"""
     path = Path(path)
@@ -171,12 +223,13 @@ def load_tokenizer_backend(
     hf_id: str = "Qwen/Qwen2.5-1.5B",
     hf_cache_dir: str | Path | None = None,
     local_path: str | Path | None = None,
-) -> Union[HFTokenizer, BPETokenizer, CharTokenizer]:
-    """统一入口：hf / bpe / char。
+) -> Union[HFTokenizer, BPETokenizer, CharTokenizer, "SPMTokenizer"]:
+    """统一入口：hf / bpe / char / spm。
 
     - hf: Hugging Face 模型 id 或本地 tokenizer 目录
     - bpe: 本地 tokenizer_bpe.json
     - char: 本地 tokenizer.json（字符版）
+    - spm: 本地 SentencePiece .model
     """
     backend = (backend or "hf").lower().strip()
     if backend == "hf":
@@ -189,4 +242,8 @@ def load_tokenizer_backend(
         if local_path is None:
             raise ValueError("char 后端需要 local_path（如 checkpoints/tokenizer.json）")
         return CharTokenizer.load(local_path)
-    raise ValueError(f"未知 tokenizer 后端: {backend!r}（可选 hf / bpe / char）")
+    if backend == "spm":
+        if local_path is None:
+            raise ValueError("spm 后端需要 local_path（如 data/spm_vocabs_v1/spm_v1_50k_unigram.model）")
+        return SPMTokenizer.load(local_path)
+    raise ValueError(f"未知 tokenizer 后端: {backend!r}（可选 hf / bpe / char / spm）")
